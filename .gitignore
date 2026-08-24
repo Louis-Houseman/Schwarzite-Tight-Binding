@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+
+# Virtual environments and test/tool caches
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Generated scientific outputs
+results/
+figures/
+*.html
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*~
