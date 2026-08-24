@@ -1,6 +1,21 @@
-"""
-Load a CIF structure, print geometry summary, and render 3D atom positions.
-Milestone 2 adds an explicit cutoff-based adjacency graph under PBC.
+"""Interactive tight-binding and reciprocal-space toolkit for an AFY schwarzite.
+
+The program loads the distributed 84-site CIF with ASE, constructs one of the
+available finite-range hopping models under periodic boundary conditions, and
+evaluates Bloch Hamiltonians in Cartesian reciprocal coordinates. It can render
+the true first Brillouin zone, calculate bands along the configured
+``Y -> Gamma -> Z -> W1 -> W2 -> W3 -> W4`` path, and write model-isolated
+figures and numerical arrays.
+
+Weyl-candidate searches, Berry-flux calculations, and Chern-number routines are
+exploratory research diagnostics. ``REFERENCE_WEYL_POINTS`` contains externally
+supplied coordinates used for visualisation and comparison; those values are
+not outputs discovered by this program.
+
+Run ``python schwarzite_render.py`` from the repository root and follow the
+interactive menus. Scientific defaults and coordinate conventions are grouped
+below. Generated files are written relative to the current working directory,
+while the input CIF is resolved relative to this module.
 """
 
 import json
@@ -27,11 +42,13 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-# Repo root (directory containing this file); keeps CIF resolvable after clone.
+# Repository root (the directory containing this module). Input data is
+# module-relative so that invoking the script from another CWD remains valid.
 _REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 CIF_PATH = os.path.join(_REPO_ROOT, "data", "cif", "AFY_nozeolite_relaxed.cif")
 
 # --- Mode-isolated output directories (set at runtime by main()) ---
+# These paths intentionally remain CWD-relative for backward compatibility.
 FIG_DIR = "figures"
 DATA_DIR = "data"
 
@@ -95,7 +112,9 @@ USE_TRUE_FIRST_BZ = True
 TRUE_BZ_G_SHELLS_HALFSPACE = 2   # planes from ±shell integer combos (matches render_true_bz.py)
 TRUE_BZ_G_SHELLS_REDUCE = 3      # shells for iterative k → first-BZ reduction
 
-# --- Topology diagnostics (gauge-invariant) ---
+# --- Exploratory topology diagnostics (gauge-invariant implementation) ---
+# Outputs require scientific validation and are not treated as established
+# Weyl-node or topological-invariant conclusions by this repository.
 DO_TOPOLOGY = True
 TOPO_MODE = "both"  # "slice", "weyl", or "both"
 N_K = 21  # grid size per dimension for slice scans (odd helps centering)
@@ -170,8 +189,8 @@ DEFAULT_KPATH_VERTEX_LABELS = ["Y", "Γ", "Z", "W₁", "W₂", "W₃", "W₄"]
 KPATH_LEGEND_STD = "Y–Γ–Z–W₁–W₂–W₃–W₄"
 KPATH_LEGEND_PRIMITIVE_LOOP = "Γ–a–a+b–b–Γ"
 
-# High-symmetry + Weyl nodes (fractional reciprocal coords f, k_cart = f @ reciprocal rows).
-# Matches external BZ analysis / Fig. 4 band path: Y → Γ → Z → W₁ → W₂ → W₃ → W₄.
+# Reciprocal-space labels use fractional row-vector coordinates ``f`` with
+# ``k_cart = f @ reciprocal_lattice(cell)`` in inverse Angstrom.
 REFERENCE_HS_POINTS: list[tuple[str, tuple[float, float, float]]] = [
     ("Γ", (0.0, 0.0, 0.0)),
     ("X", (0.5, 0.0, 0.0)),
@@ -183,6 +202,9 @@ REFERENCE_HS_POINTS: list[tuple[str, tuple[float, float, float]]] = [
     ("T₂", (0.0, -0.5, 0.5)),
     ("R₂", (-0.5, -0.5, 0.5)),
 ]
+# Externally supplied reference coordinates (currently attributed to Bo).
+# They define visual markers and path vertices; they are not results returned
+# by the automated Weyl-candidate search implemented below.
 REFERENCE_WEYL_POINTS: list[tuple[str, tuple[float, float, float]]] = [
     ("W₁", (0.1224448, -0.2358748, -0.49708016)),
     ("W₂", (-0.12272477, 0.23539968, 0.49615932)),
