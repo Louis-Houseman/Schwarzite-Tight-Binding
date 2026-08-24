@@ -54,6 +54,8 @@ be performed externally and should not be inferred from the figures here.
 - Save numerical arrays, text diagnostics, static PNG figures, and optional
   interactive Plotly HTML figures in mode-specific output directories.
 
+![84-site structure preview from the distributed CIF](docs/images/structure_preview.png)
+
 ## Repository structure
 
 ```text
