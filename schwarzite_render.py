@@ -1,6 +1,21 @@
-"""
-Load a CIF structure, print geometry summary, and render 3D atom positions.
-Milestone 2 adds an explicit cutoff-based adjacency graph under PBC.
+"""Interactive tight-binding and reciprocal-space toolkit for an AFY schwarzite.
+
+The program loads the distributed 84-site CIF with ASE, constructs one of the
+available finite-range hopping models under periodic boundary conditions, and
+evaluates Bloch Hamiltonians in Cartesian reciprocal coordinates. It can render
+the true first Brillouin zone, calculate bands along the configured
+``Y -> Gamma -> Z -> W1 -> W2 -> W3 -> W4`` path, and write model-isolated
+figures and numerical arrays.
+
+Weyl-candidate searches, Berry-flux calculations, and Chern-number routines are
+exploratory research diagnostics. ``REFERENCE_WEYL_POINTS`` contains externally
+supplied coordinates used for visualisation and comparison; those values are
+not outputs discovered by this program.
+
+Run ``python schwarzite_render.py`` from the repository root and follow the
+interactive menus. Scientific defaults and coordinate conventions are grouped
+below. Generated files are written relative to the current working directory,
+while the input CIF is resolved relative to this module.
 """
 
 import json
@@ -20,11 +35,20 @@ from ase.io import read
 from ase import Atoms
 from ase.neighborlist import neighbor_list
 
-# Repo root (directory containing this file); keeps CIF resolvable after clone.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
+# Repository root (the directory containing this module). Input data is
+# module-relative so that invoking the script from another CWD remains valid.
 _REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 CIF_PATH = os.path.join(_REPO_ROOT, "data", "cif", "AFY_nozeolite_relaxed.cif")
 
 # --- Mode-isolated output directories (set at runtime by main()) ---
+# These paths intentionally remain CWD-relative for backward compatibility.
 FIG_DIR = "figures"
 DATA_DIR = "data"
 
@@ -88,7 +112,9 @@ USE_TRUE_FIRST_BZ = True
 TRUE_BZ_G_SHELLS_HALFSPACE = 2   # planes from ±shell integer combos (matches render_true_bz.py)
 TRUE_BZ_G_SHELLS_REDUCE = 3      # shells for iterative k → first-BZ reduction
 
-# --- Topology diagnostics (gauge-invariant) ---
+# --- Exploratory topology diagnostics (gauge-invariant implementation) ---
+# Outputs require scientific validation and are not treated as established
+# Weyl-node or topological-invariant conclusions by this repository.
 DO_TOPOLOGY = True
 TOPO_MODE = "both"  # "slice", "weyl", or "both"
 N_K = 21  # grid size per dimension for slice scans (odd helps centering)
@@ -109,6 +135,16 @@ SPHERE_RADIUS_FRAC = 0.05  # sphere radius as fraction of average |b|
 N_THETA = 21
 N_PHI = 2 * N_THETA
 OUT_WEYL_TXT = "weyl_candidates.txt"
+
+# --- Optional spin-orbit coupling for plotted bands and band-plot Chern labels ---
+USE_SOC = False
+LAMBDA_SO = 0.1  # minimal bond-SOC strength in units of T_HOP
+
+# Chern labels drawn directly on the paper-style band plot at REFERENCE_WEYL_POINTS.
+DO_BAND_CHERN_LABELS = True
+BAND_CHERN_RADIUS_FRAC = 0.01  # sphere radius as fraction of average |b|
+BAND_CHERN_N_THETA = 21
+BAND_CHERN_MAX_ABS_ENERGY = 0.25  # prefer band crossings close to E=0 when labelling W points
 
 # --- Robust Weyl detection pipeline ---
 WEYL_SCAN_MODE = "min_gap_window"  # "near_EF" (legacy), "min_gap_window" (new robust)
@@ -153,8 +189,8 @@ DEFAULT_KPATH_VERTEX_LABELS = ["Y", "Γ", "Z", "W₁", "W₂", "W₃", "W₄"]
 KPATH_LEGEND_STD = "Y–Γ–Z–W₁–W₂–W₃–W₄"
 KPATH_LEGEND_PRIMITIVE_LOOP = "Γ–a–a+b–b–Γ"
 
-# High-symmetry + Weyl nodes (fractional reciprocal coords f, k_cart = f @ reciprocal rows).
-# Matches external BZ analysis / Fig. 4 band path: Y → Γ → Z → W₁ → W₂ → W₃ → W₄.
+# Reciprocal-space labels use fractional row-vector coordinates ``f`` with
+# ``k_cart = f @ reciprocal_lattice(cell)`` in inverse Angstrom.
 REFERENCE_HS_POINTS: list[tuple[str, tuple[float, float, float]]] = [
     ("Γ", (0.0, 0.0, 0.0)),
     ("X", (0.5, 0.0, 0.0)),
@@ -166,6 +202,9 @@ REFERENCE_HS_POINTS: list[tuple[str, tuple[float, float, float]]] = [
     ("T₂", (0.0, -0.5, 0.5)),
     ("R₂", (-0.5, -0.5, 0.5)),
 ]
+# Externally supplied reference coordinates (currently attributed to Bo).
+# They define visual markers and path vertices; they are not results returned
+# by the automated Weyl-candidate search implemented below.
 REFERENCE_WEYL_POINTS: list[tuple[str, tuple[float, float, float]]] = [
     ("W₁", (0.1224448, -0.2358748, -0.49708016)),
     ("W₂", (-0.12272477, 0.23539968, 0.49615932)),
@@ -180,6 +219,12 @@ PAPER_KPATH_NODES: list[tuple[str, tuple[float, float, float]]] = [
 ]
 DO_REFERENCE_WEYL_MARKERS = True
 REFERENCE_WEYL_COLOR = "#e91e63"   # distinct magenta on wireframe
+
+# Pauli matrices for the optional spinful model.
+I2 = np.eye(2, dtype=complex)
+PAU_X = np.array([[0, 1], [1, 0]], dtype=complex)
+PAU_Y = np.array([[0, -1j], [1j, 0]], dtype=complex)
+PAU_Z = np.array([[1, 0], [0, -1]], dtype=complex)
 
 
 def _set_output_dirs(mode_name: str) -> None:
@@ -1161,6 +1206,91 @@ def build_tb_hamiltonian_k(
 
     assert np.allclose(hk, hk.conj().T), "H(k) must be Hermitian"
     return hk
+
+
+def model_hamiltonian_dim(n_sites: int) -> int:
+    """Return the active Hamiltonian dimension for the spinless/SOC switch."""
+    return 2 * n_sites if USE_SOC else n_sites
+
+
+def _spinful_hop_block(dr_vec: np.ndarray, amp: float, phase: complex) -> np.ndarray:
+    """Spin-conserving hopping plus the minimal bond-SOC term."""
+    hop_block = -amp * phase * I2
+    if LAMBDA_SO != 0.0:
+        r = float(np.linalg.norm(dr_vec))
+        if r > 1e-12:
+            d_hat = dr_vec / r
+            spin_mat = d_hat[0] * PAU_X + d_hat[1] * PAU_Y + d_hat[2] * PAU_Z
+            hop_block += 1j * LAMBDA_SO * spin_mat * phase
+    return hop_block
+
+
+def build_spinful_hamiltonian_k(
+    n: int,
+    edges_pbc: list[tuple],
+    k_cart: np.ndarray,
+    t: float,
+    onsite: float,
+    include_extra_hops: bool = True,
+    reciprocal_b: np.ndarray | None = None,
+) -> np.ndarray:
+    """Build the optional 2N x 2N spinful Bloch Hamiltonian with bond SOC."""
+    k_cart = _effective_k_cart_for_tb(k_cart, reciprocal_b)
+    hk = np.zeros((2 * n, 2 * n), dtype=complex)
+
+    for i in range(n):
+        hk[2 * i, 2 * i] = onsite
+        hk[2 * i + 1, 2 * i + 1] = onsite
+
+    for edge in edges_pbc:
+        i, j, dr = int(edge[0]), int(edge[1]), edge[2]
+        amp = float(edge[4] if len(edge) >= 5 else t)
+        dr_vec = np.asarray(dr, dtype=float)
+        phase = np.exp(1j * np.dot(k_cart, dr_vec))
+        hop_block = _spinful_hop_block(dr_vec, amp, phase)
+        ii = 2 * i
+        jj = 2 * j
+        hk[ii:ii + 2, jj:jj + 2] += hop_block
+        hk[jj:jj + 2, ii:ii + 2] += hop_block.conj().T
+
+    if include_extra_hops:
+        for hop in EXTRA_HOPS:
+            hi = int(hop["i"])
+            hj = int(hop["j"])
+            dr_vec = np.asarray(hop["dr"], dtype=float)
+            amplitude = float(hop["amplitude"])
+            phase = np.exp(1j * np.dot(k_cart, dr_vec))
+            hop_block = _spinful_hop_block(dr_vec, amplitude, phase)
+            ii = 2 * hi
+            jj = 2 * hj
+            hk[ii:ii + 2, jj:jj + 2] += hop_block
+            hk[jj:jj + 2, ii:ii + 2] += hop_block.conj().T
+
+    assert np.allclose(hk, hk.conj().T, atol=1e-10), "Spinful H(k) must be Hermitian"
+    return hk
+
+
+def build_active_hamiltonian_k(
+    n: int,
+    edges_pbc: list[tuple],
+    k_cart: np.ndarray,
+    t: float,
+    onsite: float,
+    include_extra_hops: bool = True,
+    reciprocal_b: np.ndarray | None = None,
+) -> np.ndarray:
+    """Build H(k) for the currently selected spinless or SOC model."""
+    if USE_SOC:
+        return build_spinful_hamiltonian_k(
+            n, edges_pbc, k_cart, t, onsite,
+            include_extra_hops=include_extra_hops,
+            reciprocal_b=reciprocal_b,
+        )
+    return build_tb_hamiltonian_k(
+        n, edges_pbc, k_cart, t, onsite,
+        include_extra_hops=include_extra_hops,
+        reciprocal_b=reciprocal_b,
+    )
 
 
 def reciprocal_lattice(cell: np.ndarray) -> np.ndarray:
@@ -2258,6 +2388,195 @@ def plot_kpath_reciprocal(
         })
     plot_first_bz_with_kpaths(cell, paths, out_png, out_html)
 
+
+def _select_chern_band_pair(evals: np.ndarray) -> tuple[int, float, float]:
+    """Pick the adjacent band pair to use for a Weyl-point sphere charge."""
+    gaps = np.diff(evals)
+    mids = 0.5 * (evals[:-1] + evals[1:])
+    candidates = np.arange(len(gaps))
+    if BAND_CHERN_MAX_ABS_ENERGY is not None:
+        close = np.where(np.abs(mids) <= BAND_CHERN_MAX_ABS_ENERGY)[0]
+        if len(close) > 0:
+            candidates = close
+    best = int(candidates[np.argmin(gaps[candidates])])
+    return best, float(gaps[best]), float(mids[best])
+
+
+def active_weyl_sphere_charge(
+    n_sites: int,
+    edges_pbc: list[tuple],
+    t: float,
+    onsite: float,
+    b: np.ndarray,
+    k0_cart: np.ndarray,
+    band_lo: int,
+    r_cart: float,
+    n_theta: int,
+    n_phi: int,
+) -> tuple[float, dict]:
+    """Chern number on a small sphere using the active spinless/SOC Hamiltonian."""
+    k0_cart = np.asarray(k0_cart, dtype=float)
+    dim = model_hamiltonian_dim(n_sites)
+    n_occ = band_lo + 1
+
+    theta_vals = np.linspace(0, np.pi, n_theta)
+    phi_vals = np.linspace(0, 2 * np.pi, n_phi, endpoint=False)
+    evals_sphere = np.empty((n_theta, n_phi, dim), dtype=float)
+    evecs_sphere = np.empty((n_theta, n_phi, dim, dim), dtype=complex)
+
+    for it, th in enumerate(theta_vals):
+        for ip, ph in enumerate(phi_vals):
+            dk = r_cart * np.array([
+                np.sin(th) * np.cos(ph),
+                np.sin(th) * np.sin(ph),
+                np.cos(th),
+            ])
+            hk = build_active_hamiltonian_k(
+                n_sites, edges_pbc, k0_cart + dk, t, onsite,
+                reciprocal_b=b,
+            )
+            evals_sphere[it, ip], evecs_sphere[it, ip] = _eigpairs(hk)
+
+    degeneracy_count = 0
+    min_surface_gap = float("inf")
+    for it in range(n_theta):
+        for ip in range(n_phi):
+            ev = evals_sphere[it, ip]
+            if n_occ < dim:
+                gap = float(ev[n_occ] - ev[n_occ - 1])
+                min_surface_gap = min(min_surface_gap, gap)
+                if abs(gap) < 1e-8:
+                    degeneracy_count += 1
+
+    flux_total = 0.0
+    n_skipped = 0
+    n_plaq = 0
+    for it in range(n_theta - 1):
+        for ip in range(n_phi):
+            jp = (ip + 1) % n_phi
+            jt = it + 1
+
+            U00 = evecs_sphere[it, ip, :, :n_occ]
+            U10 = evecs_sphere[jt, ip, :, :n_occ]
+            U11 = evecs_sphere[jt, jp, :, :n_occ]
+            U01 = evecs_sphere[it, jp, :, :n_occ]
+
+            L1, ok1 = _link_variable_multiband(U00, U10)
+            L2, ok2 = _link_variable_multiband(U10, U11)
+            L3, ok3 = _link_variable_multiband(U11, U01)
+            L4, ok4 = _link_variable_multiband(U01, U00)
+
+            n_plaq += 1
+            if not (ok1 and ok2 and ok3 and ok4):
+                n_skipped += 1
+                continue
+            flux_total += np.angle(L1 * L2 * L3 * L4)
+
+    skip_frac = n_skipped / max(n_plaq, 1)
+    return flux_total / (2 * np.pi), {
+        "n_occ": n_occ,
+        "r_cart": r_cart,
+        "n_theta": n_theta,
+        "n_phi": n_phi,
+        "n_skipped": n_skipped,
+        "n_plaq": n_plaq,
+        "skip_frac": skip_frac,
+        "trustworthy": skip_frac <= 0.05,
+        "degeneracy_count": degeneracy_count,
+        "min_surface_gap": min_surface_gap,
+    }
+
+
+def compute_band_chern_markers(
+    n_sites: int,
+    edges_pbc: list[tuple],
+    t: float,
+    onsite: float,
+    b: np.ndarray,
+    kpts: np.ndarray,
+    all_evals: np.ndarray,
+    x: np.ndarray,
+    tick_idx: list[int],
+    tick_labels: list[str],
+) -> list[dict]:
+    """Compute Chern labels for reference Weyl ticks on the band plot."""
+    if not DO_BAND_CHERN_LABELS:
+        return []
+    avg_b_norm = float(np.mean(np.linalg.norm(b, axis=1)))
+    r_cart = BAND_CHERN_RADIUS_FRAC * avg_b_norm
+    n_phi = 2 * BAND_CHERN_N_THETA
+    markers: list[dict] = []
+
+    print("\nBand-plot Chern labels:")
+    print(f"  sphere radius = {r_cart:.6e}  ({BAND_CHERN_RADIUS_FRAC:.4g} * <|b|>)")
+    for idx, label in zip(tick_idx, tick_labels):
+        if not label.startswith("W"):
+            continue
+        evals_here = all_evals[idx]
+        band_lo, gap, energy = _select_chern_band_pair(evals_here)
+        charge, info = active_weyl_sphere_charge(
+            n_sites, edges_pbc, t, onsite, b, kpts[idx], band_lo,
+            r_cart, BAND_CHERN_N_THETA, n_phi,
+        )
+        markers.append({
+            "label": label,
+            "x": float(x[idx]),
+            "energy": energy,
+            "band_lo": band_lo,
+            "gap": gap,
+            "charge": float(charge),
+            "rounded": int(round(charge)),
+            "r_cart": r_cart,
+            "radius_frac": BAND_CHERN_RADIUS_FRAC,
+            "info": info,
+        })
+        print(f"  {label}: C={charge:+.4f} (round {int(round(charge)):+d}), "
+              f"bands=({band_lo},{band_lo + 1}), gap={gap:.3e}, "
+              f"E_mid={energy:+.4f}, skipped={info['n_skipped']}/{info['n_plaq']}")
+    return markers
+
+
+def annotate_chern_markers(ax, markers: list[dict], x_min: float, x_max: float) -> None:
+    """Draw Fig.-4-style Chern markers plus a radius scale on a band plot."""
+    if not markers:
+        return
+    y0, y1 = ax.get_ylim()
+    yr = y1 - y0
+    bar_y = y0 + 0.06 * yr
+    for marker in markers:
+        color = "#b2182b" if marker["rounded"] >= 0 else "#1b9e77"
+        ax.scatter([marker["x"]], [marker["energy"]], s=42, color=color, zorder=6)
+        ax.annotate(
+            f"C = {marker['rounded']:+d}",
+            xy=(marker["x"], marker["energy"]),
+            xytext=(0, 13),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8,
+            color=color,
+            arrowprops=dict(arrowstyle="-", color=color, lw=0.7),
+        )
+        ax.hlines(
+            bar_y,
+            max(x_min, marker["x"] - marker["r_cart"]),
+            min(x_max, marker["x"] + marker["r_cart"]),
+            colors=color,
+            linewidth=1.4,
+            alpha=0.8,
+        )
+    first = markers[0]
+    ax.text(
+        x_min + 0.01 * (x_max - x_min),
+        bar_y + 0.02 * yr,
+        f"Chern sphere radius = {first['radius_frac']:.4g} <|b|>",
+        fontsize=8,
+        color="dimgray",
+        ha="left",
+        va="bottom",
+    )
+
+
 def band_structure(
     atoms: Atoms,
     cutoff: float,
@@ -2319,34 +2638,38 @@ def band_structure(
             OUT_BZ_WIREFRAME_HTML if EXPORT_INTERACTIVE else None,
         )
 
-    # Gamma-point sanity check: H(k=0) should match real-space H built from same edges
-    h_gamma = build_tb_hamiltonian_k(n, edges_pbc, np.zeros(3), t, onsite,
-                                      reciprocal_b=b)
-    h_ref = np.zeros((n, n), dtype=float)
-    for i_s in range(n):
-        h_ref[i_s, i_s] = onsite
-    for edge in edges_pbc:
-        si, sj = edge[0], edge[1]
-        amp_e = edge[4] if len(edge) >= 5 else t
-        h_ref[si, sj] += -amp_e
-        h_ref[sj, si] += -amp_e
-    for hop in EXTRA_HOPS:
-        hi, hj, amp = hop["i"], hop["j"], hop["amplitude"]
-        h_ref[hi, hj] += -amp
-        h_ref[hj, hi] += -amp
-    max_diff = float(np.max(np.abs(h_gamma.real - h_ref)))
-    if np.allclose(h_gamma.real, h_ref):
-        extra_tag = f" (incl. {len(EXTRA_HOPS)} extra hops)" if EXTRA_HOPS else ""
-        print(f"Gamma-point check PASSED{extra_tag} (max diff = {max_diff:.2e})")
+    # Gamma-point sanity check: spinless H(k=0) should match real-space H.
+    h_gamma = build_active_hamiltonian_k(n, edges_pbc, np.zeros(3), t, onsite,
+                                         reciprocal_b=b)
+    if USE_SOC:
+        print(f"SOC enabled: lambda_SO={LAMBDA_SO:.6g}, "
+              f"H(Gamma) shape={h_gamma.shape}, Hermitian={np.allclose(h_gamma, h_gamma.conj().T)}")
     else:
-        print(f"WARNING: Gamma-point check FAILED (max |H(Gamma).real - H_ref| = {max_diff:.2e})")
+        h_ref = np.zeros((n, n), dtype=float)
+        for i_s in range(n):
+            h_ref[i_s, i_s] = onsite
+        for edge in edges_pbc:
+            si, sj = edge[0], edge[1]
+            amp_e = edge[4] if len(edge) >= 5 else t
+            h_ref[si, sj] += -amp_e
+            h_ref[sj, si] += -amp_e
+        for hop in EXTRA_HOPS:
+            hi, hj, amp = hop["i"], hop["j"], hop["amplitude"]
+            h_ref[hi, hj] += -amp
+            h_ref[hj, hi] += -amp
+        max_diff = float(np.max(np.abs(h_gamma.real - h_ref)))
+        if np.allclose(h_gamma.real, h_ref):
+            extra_tag = f" (incl. {len(EXTRA_HOPS)} extra hops)" if EXTRA_HOPS else ""
+            print(f"Gamma-point check PASSED{extra_tag} (max diff = {max_diff:.2e})")
+        else:
+            print(f"WARNING: Gamma-point check FAILED (max |H(Gamma).real - H_ref| = {max_diff:.2e})")
 
     # Periodicity check: eigenvalues at k must equal eigenvalues at k + G
     k_test = 0.1 * b[0]
-    evals_k = np.linalg.eigvalsh(build_tb_hamiltonian_k(n, edges_pbc, k_test, t, onsite,
-                                                         reciprocal_b=b))
-    evals_kG = np.linalg.eigvalsh(build_tb_hamiltonian_k(n, edges_pbc, k_test + b[0], t, onsite,
-                                                         reciprocal_b=b))
+    evals_k = np.linalg.eigvalsh(build_active_hamiltonian_k(n, edges_pbc, k_test, t, onsite,
+                                                            reciprocal_b=b))
+    evals_kG = np.linalg.eigvalsh(build_active_hamiltonian_k(n, edges_pbc, k_test + b[0], t, onsite,
+                                                            reciprocal_b=b))
     max_diff_per = float(np.max(np.abs(evals_k - evals_kG)))
     if max_diff_per < 1e-8:
         print(f"Periodicity check PASSED: E(0.1*a) == E(0.1*a + a) (max diff = {max_diff_per:.2e})")
@@ -2362,25 +2685,30 @@ def band_structure(
     print(f"Phase diagnostic: max |k·dr| raw = {max_raw:.4f} rad, "
           f"wrapped = {max_wrapped:.4f} rad ({np.degrees(max_wrapped):.1f} deg)")
 
-    all_evals = np.empty((nk, n), dtype=float)
+    n_bands = model_hamiltonian_dim(n)
+    all_evals = np.empty((nk, n_bands), dtype=float)
     for ik, k_cart in enumerate(kpts):
-        hk = build_tb_hamiltonian_k(n, edges_pbc, k_cart, t, onsite,
-                                    reciprocal_b=b)
+        hk = build_active_hamiltonian_k(n, edges_pbc, k_cart, t, onsite,
+                                        reciprocal_b=b)
         all_evals[ik] = np.linalg.eigvalsh(hk)
 
     # Bandwidth per band
     bandwidths = np.max(all_evals, axis=0) - np.min(all_evals, axis=0)
     order = np.argsort(bandwidths)
-    print("10 flattest bands:  ", ", ".join(f"n={order[i]}:dE={bandwidths[order[i]]:.4f}" for i in range(min(10, n))))
-    print("10 most dispersive: ", ", ".join(f"n={order[-(i+1)]}:dE={bandwidths[order[-(i+1)]]:.4f}" for i in range(min(10, n))))
+    print("10 flattest bands:  ", ", ".join(f"n={order[i]}:dE={bandwidths[order[i]]:.4f}" for i in range(min(10, n_bands))))
+    print("10 most dispersive: ", ", ".join(f"n={order[-(i+1)]}:dE={bandwidths[order[-(i+1)]]:.4f}" for i in range(min(10, n_bands))))
 
     # Cumulative |delta-k| distance along the path for x-axis
     dk = np.linalg.norm(np.diff(kpts, axis=0), axis=1)
     x = np.zeros(nk)
     x[1:] = np.cumsum(dk)
 
+    chern_markers = compute_band_chern_markers(
+        n, edges_pbc, t, onsite, b, kpts, all_evals, x, tick_idx, tick_labels,
+    )
+
     fig, ax = plt.subplots(figsize=(8, 5))
-    for band in range(n):
+    for band in range(n_bands):
         ax.plot(x, all_evals[:, band], color="steelblue", linewidth=0.6)
 
     for idx in tick_idx:
@@ -2388,23 +2716,25 @@ def band_structure(
     ax.set_xticks([x[idx] for idx in tick_idx])
     ax.set_xticklabels(tick_labels)
     ax.set_ylabel("Energy")
-    ax.set_title(f"Band structure (cutoff={cutoff:.2f} Å, N={n} bands, Nk={nk})")
+    soc_tag = f", SOC λ={LAMBDA_SO:.3g}" if USE_SOC else ", SOC off"
+    ax.set_title(f"Band structure (cutoff={cutoff:.2f} Å, N={n_bands} bands, Nk={nk}{soc_tag})")
     ax.set_xlim(x[0], x[-1])
+    annotate_chern_markers(ax, chern_markers, x[0], x[-1])
 
     out_path = OUT_BANDS.format(cut=cutoff)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     fig.savefig(out_path, dpi=200, bbox_inches="tight")
     plt.close(fig)
-    print(f"Band structure: Nk={nk} points, {n} bands, saved: {out_path}")
+    print(f"Band structure: Nk={nk} points, {n_bands} bands, saved: {out_path}")
 
     # --- Fermi-level zoom plot + gap diagnostics ---
     if DO_BANDS_FERMI_ZOOM:
         # Compute E_F_plot
-        m = n // 2
-        if n < 4:
-            print("WARNING: n_sites < 4, skipping Fermi zoom plot.")
+        m = n_bands // 2
+        if n_bands < 4:
+            print("WARNING: n_bands < 4, skipping Fermi zoom plot.")
         elif m == 0:
-            print("WARNING: n_sites//2 == 0, skipping Fermi zoom plot.")
+            print("WARNING: n_bands//2 == 0, skipping Fermi zoom plot.")
         else:
             if EF_MODE == "fixed":
                 ef_plot = float(EF_FIXED)
@@ -2414,11 +2744,11 @@ def band_structure(
             print(f"E_F_plot = {ef_plot:.6f} ({EF_MODE})")
 
             # Select N_SHOW closest bands
-            n_show = min(N_SHOW, n)
-            if N_SHOW >= n:
-                print(f"WARNING: N_SHOW={N_SHOW} >= n_sites={n}, clamping to {n}.")
+            n_show = min(N_SHOW, n_bands)
+            if N_SHOW >= n_bands:
+                print(f"WARNING: N_SHOW={N_SHOW} >= n_bands={n_bands}, clamping to {n_bands}.")
             d_n = np.array([float(np.min(np.abs(all_evals[:, band_i] - ef_plot)))
-                            for band_i in range(n)])
+                            for band_i in range(n_bands)])
             closest_idx = np.argsort(d_n)[:n_show]
             mean_e = np.array([float(np.mean(all_evals[:, bi])) for bi in closest_idx])
             closest_idx = closest_idx[np.argsort(mean_e)]
@@ -2462,7 +2792,7 @@ def band_structure(
             ax_z.set_xticklabels(tick_labels)
             ax_z.set_ylabel("Energy")
             ax_z.set_title(f"Bands near E_F (cutoff={cutoff:.2f} Å, Nk={nk}, "
-                           f"N_show={n_show}, E_F={ef_plot:.4f})")
+                           f"N_show={n_show}, E_F={ef_plot:.4f}{soc_tag})")
             ax_z.set_xlim(x[0], x[-1])
 
             sel_evals = all_evals[:, closest_idx]
@@ -2470,6 +2800,7 @@ def band_structure(
             e_max_sel = float(np.max(sel_evals))
             pad = 0.1 * (e_max_sel - e_min_sel + 1e-12)
             ax_z.set_ylim(e_min_sel - pad, e_max_sel + pad)
+            annotate_chern_markers(ax_z, chern_markers, x[0], x[-1])
             ax_z.legend(loc="best", fontsize=8)
 
             out_zoom = OUT_BANDS_ZOOM.format(cut=cutoff, nshow=n_show)
@@ -4940,6 +5271,23 @@ def main() -> None:
     else:
         model_choice = "nn"
 
+    # --- Spin-orbit coupling menu ---
+    global USE_SOC, LAMBDA_SO
+    print("\n" + "=" * 50)
+    print("SPIN ORBIT COUPLING")
+    print("  n) SOC off (spinless model)")
+    print(f"  y) SOC on  (2N spinful model, default lambda_SO={LAMBDA_SO})")
+    print("=" * 50)
+    soc_input = input("Turn on SOC? [y/n] (default n): ").strip().lower()
+    USE_SOC = soc_input in ("y", "yes", "1", "true")
+    if USE_SOC:
+        lam_input = input(f"SOC strength lambda_SO? (Enter for default = {LAMBDA_SO}): ").strip()
+        if lam_input:
+            LAMBDA_SO = float(lam_input)
+        print(f"SOC selected: on, lambda_SO={LAMBDA_SO}")
+    else:
+        print("SOC selected: off")
+
     # Set mode-isolated output directories
     mode_name_map = {
         "nn":            "NN",
@@ -4950,7 +5298,11 @@ def main() -> None:
         "nn+all4":       "NN_all4",
         "nn+manualpair": "NN_MANUALPAIR",
     }
-    _set_output_dirs(mode_name_map[model_choice])
+    mode_name = mode_name_map[model_choice]
+    if USE_SOC:
+        lam_tag = f"{LAMBDA_SO:.4g}".replace("-", "m").replace(".", "p")
+        mode_name = f"{mode_name}_SOC_lam{lam_tag}"
+    _set_output_dirs(mode_name)
 
     # For nn+manualpair: prompt for seed indices BEFORE build_model
     manual_hop_pair = None
