@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: >-
+  If you use this software, please cite the repository and the scientific
+  sources of the structure and any external reference coordinates separately.
+title: Schwarzite Tight-Binding and Topological Band-Structure Modelling
+type: software
+authors:
+  - family-names: Houseman
+    given-names: Louis
+    affiliation: University of Bristol
+repository-code: https://github.com/Louis-Houseman/Schwarzite-Tight-Binding
+abstract: >-
+  Python research code for constructing crystallography-derived tight-binding
+  models of an 84-site schwarzite lattice, calculating electronic band
+  structures, representing reciprocal-space paths, and developing exploratory
+  topology diagnostics.
+keywords:
+  - schwarzite
+  - tight binding
+  - band structure
+  - Brillouin zone
+  - Weyl nodes

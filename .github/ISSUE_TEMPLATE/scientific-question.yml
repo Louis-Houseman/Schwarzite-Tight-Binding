@@ -1,0 +1,45 @@
+name: Scientific or reproducibility question
+description: Ask about conventions, model scope, or reproducibility
+title: "[Science]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        The Weyl-search and Berry/Chern routines are exploratory. Questions are
+        welcome, but repository output should not be treated as validation by
+        itself.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CIF and real-space structure
+        - Tight-binding Hamiltonian
+        - Reciprocal coordinates or Brillouin zone
+        - Band structure
+        - Reference Weyl coordinates
+        - Weyl search or topology diagnostics
+        - DFT or Wannier comparison
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: State the convention, result, or workflow you want clarified.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Reproduction context
+      description: Include model, menu choices, code revision, and output path.
+  - type: checkboxes
+    id: data
+    attributes:
+      label: Data confirmation
+      options:
+        - label: I have not attached confidential or collaborator-restricted material.
+          required: true

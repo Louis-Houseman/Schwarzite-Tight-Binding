@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible software or numerical problem
+title: "[Bug]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Please separate software failures from questions about scientific
+        interpretation. Do not attach unpublished or restricted data.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem
+      description: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Include menu selections and the exact command.
+      placeholder: |
+        1. Run `python schwarzite_render.py`
+        2. Select ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Python, operating system, and dependency versions.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: numerical
+    attributes:
+      label: Numerical evidence
+      description: >-
+        If relevant, include dimensions, tolerances, warnings, and concise
+        before/after values. Do not infer a topology conclusion from one error.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste the smallest useful traceback or terminal excerpt.
+      render: shell
